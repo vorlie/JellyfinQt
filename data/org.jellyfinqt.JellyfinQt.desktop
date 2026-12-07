@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=JellyfinQt
+GenericName=Media Client
+Comment=Native Qt 6 and libmpv desktop client for Jellyfin
+Exec=jellyfinqt
+Icon=org.jellyfinqt.JellyfinQt
+Terminal=false
+Categories=AudioVideo;Video;Player;Qt;
+Keywords=Jellyfin;Media;Video;Movies;TV;MPV;Streaming;
+StartupNotify=true
+StartupWMClass=org.jellyfinqt.JellyfinQt

@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Check and test via Nix flake
+        run: nix flake check --print-build-logs
+
+      - name: Validate desktop and AppStream metadata
+        run: |
+          nix develop --command sh -c '
+            desktop-file-validate data/org.jellyfinqt.JellyfinQt.desktop
+            appstreamcli validate --no-net data/org.jellyfinqt.JellyfinQt.metainfo.xml
+          '

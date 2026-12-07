@@ -1,0 +1,58 @@
+# Maintainer: JellyfinQt Contributors
+
+pkgname=jellyfinqt
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Native Qt 6 and libmpv desktop client for Jellyfin"
+arch=('x86_64')
+url="https://github.com/vorlie/JellyfinQt"
+license=('GPL-3.0-or-later')
+# Avoid makepkg's unquoted -ffile-prefix-map=$srcdir=... breaking on paths containing spaces.
+options=('!debug')
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-wayland'
+    'qt6-svg'
+    'qt6-imageformats'
+    'kirigami'
+    'kiconthemes'
+    'mpv'
+    'qtkeychain-qt6'
+    'wayland'
+    'hicolor-icon-theme'
+)
+makedepends=(
+    'cmake'
+    'ninja'
+    'pkgconf'
+    'wayland-protocols'
+)
+optdepends=(
+    'qqc2-desktop-style: Native Qt widget style for Qt Quick Controls'
+    'plasma-integration: KDE/Material You palette, icon, and font integration'
+    'qt6-avif-image-plugin: AVIF artwork decoding'
+    'pipewire: Native PipeWire audio output for libmpv'
+)
+# Builds directly from the local repository working tree at "$startdir/../..".
+# Switch source=() to a git+ or release tarball URL once published upstream.
+source=()
+sha256sums=()
+
+build() {
+    cmake -B "$srcdir/build" -S "$startdir/../.." \
+        -G Ninja \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_TESTING=ON \
+        -Wno-dev
+    cmake --build "$srcdir/build"
+}
+
+check() {
+    ctest --test-dir "$srcdir/build" --output-on-failure
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+}

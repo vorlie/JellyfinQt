@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.jellyfinqt.JellyfinQt</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>JellyfinQt</name>
+  <summary>Native Qt 6 and libmpv desktop client for Jellyfin</summary>
+  <developer id="org.jellyfinqt">
+    <name>JellyfinQt Contributors</name>
+  </developer>
+  <description>
+    <p>
+      JellyfinQt is a native Linux desktop client for Jellyfin built with Qt 6,
+      Kirigami, and embedded libmpv playback. It inherits your active Qt/KDE
+      palette, icon theme, and typography while delivering hardware-accelerated
+      VA-API decoding and native PipeWire audio on Wayland.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.jellyfinqt.JellyfinQt.desktop</launchable>
+  <url type="homepage">https://github.com/vorlie/JellyfinQt</url>
+  <url type="bugtracker">https://github.com/vorlie/JellyfinQt/issues</url>
+  <icon type="stock">org.jellyfinqt.JellyfinQt</icon>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Player</category>
+  </categories>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <recommends>
+    <display_length compare="ge">768</display_length>
+  </recommends>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-07">
+      <description>
+        <p>
+          Initial release featuring server discovery and Quick Connect authentication,
+          Continue Watching and library browsing, embedded libmpv VA-API playback with
+          audio/subtitle track switching, MPRIS integration, and Wayland idle inhibition.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>
