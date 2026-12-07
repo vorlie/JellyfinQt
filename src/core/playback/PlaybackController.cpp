@@ -1,5 +1,7 @@
 #include "core/playback/PlaybackController.hpp"
 
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QtGlobal>
 
 #include <algorithm>
@@ -8,12 +10,115 @@
 
 namespace jellyfinqt::core::playback {
 
+namespace {
+
+QString normalizePrefString(const QString &value)
+{
+    return value.trimmed().toLower();
+}
+
+QString streamPrefTitle(const jellyfin::MediaStreamSummary &stream)
+{
+    return !stream.title.isEmpty() ? stream.title : stream.displayTitle;
+}
+
+struct SavedAudioPreference {
+    QString language;
+    QString title;
+    QString codec;
+    bool isDefault = false;
+    bool isForced = false;
+
+    QJsonObject toJson() const
+    {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("language"), language);
+        obj.insert(QStringLiteral("title"), title);
+        obj.insert(QStringLiteral("codec"), codec);
+        obj.insert(QStringLiteral("isDefault"), isDefault);
+        obj.insert(QStringLiteral("isForced"), isForced);
+        return obj;
+    }
+
+    static SavedAudioPreference fromJson(const QJsonObject &obj)
+    {
+        SavedAudioPreference pref;
+        pref.language = obj.value(QStringLiteral("language")).toString();
+        pref.title = obj.value(QStringLiteral("title")).toString();
+        pref.codec = obj.value(QStringLiteral("codec")).toString();
+        pref.isDefault = obj.value(QStringLiteral("isDefault")).toBool(false);
+        pref.isForced = obj.value(QStringLiteral("isForced")).toBool(false);
+        return pref;
+    }
+};
+
+struct SavedSubtitlePreference {
+    bool disabled = false;
+    QString language;
+    QString title;
+    QString codec;
+    bool isDefault = false;
+    bool isForced = false;
+    bool isExternal = false;
+
+    QJsonObject toJson() const
+    {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("disabled"), disabled);
+        obj.insert(QStringLiteral("language"), language);
+        obj.insert(QStringLiteral("title"), title);
+        obj.insert(QStringLiteral("codec"), codec);
+        obj.insert(QStringLiteral("isDefault"), isDefault);
+        obj.insert(QStringLiteral("isForced"), isForced);
+        obj.insert(QStringLiteral("isExternal"), isExternal);
+        return obj;
+    }
+
+    static SavedSubtitlePreference fromJson(const QJsonObject &obj)
+    {
+        SavedSubtitlePreference pref;
+        pref.disabled = obj.value(QStringLiteral("disabled")).toBool(false);
+        pref.language = obj.value(QStringLiteral("language")).toString();
+        pref.title = obj.value(QStringLiteral("title")).toString();
+        pref.codec = obj.value(QStringLiteral("codec")).toString();
+        pref.isDefault = obj.value(QStringLiteral("isDefault")).toBool(false);
+        pref.isForced = obj.value(QStringLiteral("isForced")).toBool(false);
+        pref.isExternal = obj.value(QStringLiteral("isExternal")).toBool(false);
+        return pref;
+    }
+};
+
+QJsonObject readTrackPreferencesJson(const cache::MetadataCache *cache, const QString &key)
+{
+    if (!cache || !cache->isOpen() || key.isEmpty()) {
+        return {};
+    }
+    const auto payload = cache->get(key);
+    if (!payload.has_value()) {
+        return {};
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(*payload);
+    return doc.isObject() ? doc.object() : QJsonObject{};
+}
+
+void writeTrackPreferencesJson(cache::MetadataCache *cache, const QString &key, const QJsonObject &obj)
+{
+    if (!cache || !cache->isOpen() || key.isEmpty()) {
+        return;
+    }
+    cache->put(key, QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+} // namespace
+
 PlaybackController::PlaybackController(jellyfin::JellyfinClient &client,
                                        IPlaybackBackend &backend,
+                                       cache::MetadataCache *metadataCache,
                                        QObject *parent)
     : QObject(parent)
     , m_client(client)
     , m_backend(backend)
+    , m_metadataCache(metadataCache)
 {
     m_progressTimer.setInterval(kDefaultProgressIntervalMs);
     connect(&m_progressTimer, &QTimer::timeout, this, &PlaybackController::onProgressTimerTick);
@@ -246,38 +351,9 @@ void PlaybackController::startStreamFromSource(const jellyfin::PlaybackInfoRespo
     };
     req.startSeconds = startTicks.toSeconds();
 
-    // Map Jellyfin default stream indices to 1-based mpv track IDs for DirectPlay.
+    // Map saved preferences or Jellyfin default stream indices to 1-based mpv track IDs for DirectPlay.
     if (m_playMethod == QLatin1String("DirectPlay")) {
-        int audioOrdinal = 0;
-        int subOrdinal = 0;
-        for (const auto &stream : source.mediaStreams) {
-            if (stream.type == QLatin1String("Audio")) {
-                ++audioOrdinal;
-                if (source.defaultAudioStreamIndex.has_value()
-                    && stream.index == *source.defaultAudioStreamIndex) {
-                    req.initialAudioMpvId = audioOrdinal;
-                }
-            } else if (stream.type == QLatin1String("Subtitle")) {
-                if (stream.isExternal && !stream.deliveryUrl.isEmpty()) {
-                    PlaybackTrack ext;
-                    ext.jellyfinIndex = stream.index;
-                    ext.type = QStringLiteral("sub");
-                    ext.title = !stream.displayTitle.isEmpty() ? stream.displayTitle : stream.title;
-                    ext.language = stream.language;
-                    ext.codec = stream.codec;
-                    ext.isDefault = stream.isDefault;
-                    ext.isExternal = true;
-                    ext.externalUrl = m_client.resolveServerUrl(stream.deliveryUrl).toString();
-                    req.externalSubtitles.push_back(std::move(ext));
-                } else {
-                    ++subOrdinal;
-                    if (source.defaultSubtitleStreamIndex.has_value()
-                        && stream.index == *source.defaultSubtitleStreamIndex) {
-                        req.initialSubtitleMpvId = subOrdinal;
-                    }
-                }
-            }
-        }
+        applyInitialTrackSelection(source, req);
     }
 
     emit metadataChanged();
@@ -336,6 +412,8 @@ void PlaybackController::toggleMute()
 
 void PlaybackController::selectAudioTrack(int trackId)
 {
+    saveAudioTrackPreference(trackId);
+
     if (m_playMethod == QLatin1String("DirectPlay")) {
         m_backend.setAudioTrack(trackId);
         return;
@@ -366,6 +444,7 @@ void PlaybackController::selectAudioTrack(int trackId)
 
 void PlaybackController::selectSubtitleTrack(int trackId)
 {
+    saveSubtitleTrackPreference(trackId);
     m_backend.setSubtitleTrack(trackId);
 }
 
@@ -968,6 +1047,359 @@ std::optional<int> PlaybackController::currentJellyfinSubtitleIndex() const
         }
     }
     return m_source.defaultSubtitleStreamIndex;
+}
+
+QString PlaybackController::trackPreferenceCacheKey() const
+{
+    if (!m_seriesId.isEmpty()) {
+        return QStringLiteral("trackpref|v1|series|") + m_seriesId;
+    }
+    if (!m_itemId.isEmpty()) {
+        return QStringLiteral("trackpref|v1|item|") + m_itemId;
+    }
+    return {};
+}
+
+void PlaybackController::saveAudioTrackPreference(int trackId)
+{
+    const QString key = trackPreferenceCacheKey();
+    if (!m_metadataCache || !m_metadataCache->isOpen() || key.isEmpty() || trackId < 0) {
+        return;
+    }
+
+    const PlaybackTrack *matchedTrack = nullptr;
+    for (const auto &t : m_audioTracks) {
+        if (t.mpvId == trackId) {
+            matchedTrack = &t;
+            break;
+        }
+    }
+    if (!matchedTrack) {
+        return;
+    }
+
+    SavedAudioPreference pref;
+    pref.language = matchedTrack->language;
+    pref.title = matchedTrack->title;
+    pref.codec = matchedTrack->codec;
+    pref.isDefault = matchedTrack->isDefault;
+    pref.isForced = matchedTrack->isForced;
+
+    if (matchedTrack->jellyfinIndex >= 0) {
+        for (const auto &stream : m_source.mediaStreams) {
+            if (stream.type == QLatin1String("Audio") && stream.index == matchedTrack->jellyfinIndex) {
+                if (!stream.language.isEmpty()) {
+                    pref.language = stream.language;
+                }
+                const QString sTitle = streamPrefTitle(stream);
+                if (!sTitle.isEmpty()) {
+                    pref.title = sTitle;
+                }
+                if (!stream.codec.isEmpty()) {
+                    pref.codec = stream.codec;
+                }
+                pref.isDefault = stream.isDefault;
+                pref.isForced = stream.isForced;
+                break;
+            }
+        }
+    }
+
+    if (pref.language.trimmed().isEmpty() && pref.title.trimmed().isEmpty()) {
+        return;
+    }
+
+    QJsonObject root = readTrackPreferencesJson(m_metadataCache, key);
+    root.insert(QStringLiteral("audio"), pref.toJson());
+    writeTrackPreferencesJson(m_metadataCache, key, root);
+}
+
+void PlaybackController::saveSubtitleTrackPreference(int trackId)
+{
+    const QString key = trackPreferenceCacheKey();
+    if (!m_metadataCache || !m_metadataCache->isOpen() || key.isEmpty()) {
+        return;
+    }
+
+    SavedSubtitlePreference pref;
+    if (trackId < 0) {
+        pref.disabled = true;
+    } else {
+        const PlaybackTrack *matchedTrack = nullptr;
+        for (const auto &t : m_subtitleTracks) {
+            if (t.mpvId == trackId) {
+                matchedTrack = &t;
+                break;
+            }
+        }
+        if (!matchedTrack) {
+            return;
+        }
+
+        pref.language = matchedTrack->language;
+        pref.title = matchedTrack->title;
+        pref.codec = matchedTrack->codec;
+        pref.isDefault = matchedTrack->isDefault;
+        pref.isForced = matchedTrack->isForced;
+        pref.isExternal = matchedTrack->isExternal;
+
+        if (matchedTrack->jellyfinIndex >= 0) {
+            for (const auto &stream : m_source.mediaStreams) {
+                if (stream.type == QLatin1String("Subtitle") && stream.index == matchedTrack->jellyfinIndex) {
+                    if (!stream.language.isEmpty()) {
+                        pref.language = stream.language;
+                    }
+                    const QString sTitle = streamPrefTitle(stream);
+                    if (!sTitle.isEmpty()) {
+                        pref.title = sTitle;
+                    }
+                    if (!stream.codec.isEmpty()) {
+                        pref.codec = stream.codec;
+                    }
+                    pref.isDefault = stream.isDefault;
+                    pref.isForced = stream.isForced;
+                    pref.isExternal = stream.isExternal;
+                    break;
+                }
+            }
+        }
+
+        if (matchedTrack->jellyfinIndex < 0
+            && pref.language.trimmed().isEmpty()
+            && pref.title.trimmed().isEmpty()) {
+            return;
+        }
+    }
+
+    QJsonObject root = readTrackPreferencesJson(m_metadataCache, key);
+    root.insert(QStringLiteral("subtitle"), pref.toJson());
+    writeTrackPreferencesJson(m_metadataCache, key, root);
+}
+
+void PlaybackController::applyInitialTrackSelection(const jellyfin::MediaSourceInfo &source,
+                                                    MediaLoadRequest &req) const
+{
+    struct AudioCandidate {
+        int mpvOrdinal = -1;
+        jellyfin::MediaStreamSummary stream;
+    };
+    struct SubCandidate {
+        int mpvOrdinal = -1;     // >= 1 if embedded
+        int externalIdx = -1;    // >= 0 if external
+        jellyfin::MediaStreamSummary stream;
+    };
+
+    QVector<AudioCandidate> audioCandidates;
+    QVector<SubCandidate> subCandidates;
+    int audioOrdinal = 0;
+    int subOrdinal = 0;
+
+    for (const auto &stream : source.mediaStreams) {
+        if (stream.type == QLatin1String("Audio")) {
+            ++audioOrdinal;
+            audioCandidates.push_back({audioOrdinal, stream});
+        } else if (stream.type == QLatin1String("Subtitle")) {
+            if (stream.isExternal && !stream.deliveryUrl.isEmpty()) {
+                PlaybackTrack ext;
+                ext.jellyfinIndex = stream.index;
+                ext.type = QStringLiteral("sub");
+                ext.title = !stream.displayTitle.isEmpty() ? stream.displayTitle : stream.title;
+                ext.language = stream.language;
+                ext.codec = stream.codec;
+                ext.isDefault = false;
+                ext.isForced = stream.isForced;
+                ext.isExternal = true;
+                ext.externalUrl = m_client.resolveServerUrl(stream.deliveryUrl).toString();
+                const int extIdx = req.externalSubtitles.size();
+                req.externalSubtitles.push_back(std::move(ext));
+                subCandidates.push_back({-1, extIdx, stream});
+            } else {
+                ++subOrdinal;
+                subCandidates.push_back({subOrdinal, -1, stream});
+            }
+        }
+    }
+
+    const QJsonObject prefsObj = readTrackPreferencesJson(m_metadataCache, trackPreferenceCacheKey());
+
+    // 1. Audio selection
+    bool audioSelected = false;
+    if (prefsObj.contains(QStringLiteral("audio")) && prefsObj.value(QStringLiteral("audio")).isObject()) {
+        const SavedAudioPreference saved =
+            SavedAudioPreference::fromJson(prefsObj.value(QStringLiteral("audio")).toObject());
+        const QString savedLang = normalizePrefString(saved.language);
+        const QString savedTitle = normalizePrefString(saved.title);
+        const QString savedCodec = normalizePrefString(saved.codec);
+
+        int bestScore = 0;
+        int bestMpvOrdinal = -1;
+
+        for (const auto &cand : audioCandidates) {
+            const QString candLang = normalizePrefString(cand.stream.language);
+            const QString candTitle = normalizePrefString(cand.stream.title);
+            const QString candDisplay = normalizePrefString(cand.stream.displayTitle);
+            const QString candCodec = normalizePrefString(cand.stream.codec);
+
+            const bool langMatch = !savedLang.isEmpty() && candLang == savedLang;
+            const bool titleMatch = !savedTitle.isEmpty()
+                && (candTitle == savedTitle || candDisplay == savedTitle);
+
+            int tierScore = 0;
+            if (langMatch && titleMatch) {
+                tierScore = 300;
+            } else if (langMatch) {
+                tierScore = 200;
+            } else if (savedLang.isEmpty() && titleMatch) {
+                tierScore = 100;
+            }
+
+            if (tierScore > 0) {
+                if (!savedCodec.isEmpty() && candCodec == savedCodec) {
+                    tierScore += 20;
+                }
+                if (cand.stream.isDefault == saved.isDefault) {
+                    tierScore += 10;
+                }
+                if (tierScore > bestScore) {
+                    bestScore = tierScore;
+                    bestMpvOrdinal = cand.mpvOrdinal;
+                }
+            }
+        }
+
+        if (bestMpvOrdinal > 0) {
+            req.initialAudioMpvId = bestMpvOrdinal;
+            audioSelected = true;
+        }
+    }
+
+    if (!audioSelected && source.defaultAudioStreamIndex.has_value()) {
+        for (const auto &cand : audioCandidates) {
+            if (cand.stream.index == *source.defaultAudioStreamIndex) {
+                req.initialAudioMpvId = cand.mpvOrdinal;
+                audioSelected = true;
+                break;
+            }
+        }
+    }
+    if (!audioSelected) {
+        for (const auto &cand : audioCandidates) {
+            if (cand.stream.isDefault) {
+                req.initialAudioMpvId = cand.mpvOrdinal;
+                break;
+            }
+        }
+    }
+
+    // 2. Subtitle selection
+    auto selectSubCandidate = [&req](const SubCandidate &cand) {
+        if (cand.externalIdx >= 0) {
+            req.externalSubtitles[cand.externalIdx].isDefault = true;
+            req.initialSubtitleMpvId = -1;
+        } else {
+            req.initialSubtitleMpvId = cand.mpvOrdinal;
+        }
+    };
+
+    if (prefsObj.contains(QStringLiteral("subtitle")) && prefsObj.value(QStringLiteral("subtitle")).isObject()) {
+        const SavedSubtitlePreference saved =
+            SavedSubtitlePreference::fromJson(prefsObj.value(QStringLiteral("subtitle")).toObject());
+
+        if (saved.disabled) {
+            req.disableSubtitles = true;
+            req.initialSubtitleMpvId = -1;
+            return;
+        }
+
+        const QString savedLang = normalizePrefString(saved.language);
+        const QString savedTitle = normalizePrefString(saved.title);
+        const QString savedCodec = normalizePrefString(saved.codec);
+
+        int bestScore = 0;
+        const SubCandidate *bestCand = nullptr;
+
+        for (const auto &cand : subCandidates) {
+            const QString candLang = normalizePrefString(cand.stream.language);
+            const QString candTitle = normalizePrefString(cand.stream.title);
+            const QString candDisplay = normalizePrefString(cand.stream.displayTitle);
+            const QString candCodec = normalizePrefString(cand.stream.codec);
+
+            const bool langMatch = !savedLang.isEmpty() && candLang == savedLang;
+            const bool titleMatch = !savedTitle.isEmpty()
+                && (candTitle == savedTitle || candDisplay == savedTitle);
+            const bool forcedMatch = (cand.stream.isForced == saved.isForced);
+
+            int tierScore = 0;
+            if (langMatch && titleMatch && forcedMatch) {
+                tierScore = 400;
+            } else if (langMatch && forcedMatch) {
+                tierScore = 300;
+            } else if (langMatch) {
+                tierScore = 200;
+            } else if (savedLang.isEmpty() && titleMatch) {
+                tierScore = 100;
+            }
+
+            if (tierScore > 0) {
+                if (cand.stream.isExternal == saved.isExternal) {
+                    tierScore += 20;
+                }
+                if (!savedCodec.isEmpty() && candCodec == savedCodec) {
+                    tierScore += 10;
+                }
+                if (tierScore > bestScore) {
+                    bestScore = tierScore;
+                    bestCand = &cand;
+                }
+            }
+        }
+
+        if (bestCand) {
+            selectSubCandidate(*bestCand);
+            return;
+        }
+
+        // Fallback 1: default subtitle stream, then forced subtitle stream
+        for (const auto &cand : subCandidates) {
+            if (cand.stream.isDefault) {
+                selectSubCandidate(cand);
+                return;
+            }
+        }
+        for (const auto &cand : subCandidates) {
+            if (cand.stream.isForced) {
+                selectSubCandidate(cand);
+                return;
+            }
+        }
+
+        // Fallback 2: Jellyfin server default
+        if (source.defaultSubtitleStreamIndex.has_value()) {
+            for (const auto &cand : subCandidates) {
+                if (cand.stream.index == *source.defaultSubtitleStreamIndex) {
+                    selectSubCandidate(cand);
+                    return;
+                }
+            }
+        }
+        return;
+    }
+
+    // No saved subtitle preference: preserve Jellyfin server defaults
+    if (source.defaultSubtitleStreamIndex.has_value()) {
+        for (const auto &cand : subCandidates) {
+            if (cand.stream.index == *source.defaultSubtitleStreamIndex) {
+                selectSubCandidate(cand);
+                return;
+            }
+        }
+    } else {
+        for (const auto &cand : subCandidates) {
+            if (cand.externalIdx >= 0 && cand.stream.isDefault) {
+                req.externalSubtitles[cand.externalIdx].isDefault = true;
+            }
+        }
+    }
 }
 
 } // namespace jellyfinqt::core::playback

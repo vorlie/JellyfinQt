@@ -136,7 +136,7 @@ private:
     QString m_baseUrl;
     QString m_deviceId;
     QString m_clientName = QStringLiteral("JellyfinQt");
-    QString m_clientVersion = QStringLiteral("1.0.0");
+    QString m_clientVersion = QStringLiteral("1.1.0");
     QString m_deviceName;
     QString m_accessToken;
     QString m_userId;

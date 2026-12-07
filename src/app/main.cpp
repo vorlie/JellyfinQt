@@ -46,7 +46,7 @@ int main(int argc, char *argv[])
 
     QCoreApplication::setOrganizationName(QStringLiteral("JellyfinQt"));
     QCoreApplication::setApplicationName(QStringLiteral("JellyfinQt"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("1.1.0"));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.jellyfinqt.JellyfinQt"));
     app.setWindowIcon(QIcon::fromTheme(
         QStringLiteral("org.jellyfinqt.JellyfinQt"),
@@ -80,7 +80,7 @@ int main(int argc, char *argv[])
     mpvBackend.setHardwareDecodingEnabled(config.hardwareDecodingEnabled());
     jellyfinqt::backend::mpv::MpvVideoItem::setBackend(&mpvBackend);
 
-    jellyfinqt::core::playback::PlaybackController playbackController(client, mpvBackend);
+    jellyfinqt::core::playback::PlaybackController playbackController(client, mpvBackend, &metadataCache);
     playbackController.setMaxStreamingBitrate(config.maxStreamingBitrate());
 
     jellyfinqt::platform::linux_desktop::MprisService mprisService(playbackController);

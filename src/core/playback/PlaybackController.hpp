@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/cache/MetadataCache.hpp"
 #include "core/jellyfin/JellyfinClient.hpp"
 #include "core/jellyfin/JellyfinTypes.hpp"
 #include "core/playback/IPlaybackBackend.hpp"
@@ -23,6 +24,7 @@ public:
 
     PlaybackController(jellyfin::JellyfinClient &client,
                        IPlaybackBackend &backend,
+                       cache::MetadataCache *metadataCache = nullptr,
                        QObject *parent = nullptr);
 
     void setProgressIntervalMs(int intervalMs);
@@ -127,9 +129,14 @@ private:
     static QString formatEpisodeLabel(const jellyfin::MediaItem &episode);
     std::optional<int> currentJellyfinAudioIndex() const;
     std::optional<int> currentJellyfinSubtitleIndex() const;
+    QString trackPreferenceCacheKey() const;
+    void saveAudioTrackPreference(int trackId);
+    void saveSubtitleTrackPreference(int trackId);
+    void applyInitialTrackSelection(const jellyfin::MediaSourceInfo &source, MediaLoadRequest &req) const;
 
     jellyfin::JellyfinClient &m_client;
     IPlaybackBackend &m_backend;
+    cache::MetadataCache *m_metadataCache = nullptr;
 
     QTimer m_progressTimer;
     int m_maxStreamingBitrate = kDefaultMaxStreamingBitrate;

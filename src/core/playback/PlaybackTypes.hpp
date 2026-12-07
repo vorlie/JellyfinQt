@@ -25,6 +25,7 @@ struct PlaybackTrack {
     QString language;
     QString codec;
     bool isDefault = false;
+    bool isForced = false;
     bool isExternal = false;
     QString externalUrl;
 };
@@ -42,6 +43,7 @@ struct MediaLoadRequest {
     QVector<PlaybackTrack> externalSubtitles;
     int initialAudioMpvId = -1;
     int initialSubtitleMpvId = -1;
+    bool disableSubtitles = false;
 };
 
 } // namespace jellyfinqt::core::playback

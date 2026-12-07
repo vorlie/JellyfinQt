@@ -638,7 +638,9 @@ void MpvBackend::applyPendingLoadOptions()
     if (m_pendingRequest.initialAudioMpvId > 0) {
         setAudioTrack(m_pendingRequest.initialAudioMpvId);
     }
-    if (m_pendingRequest.initialSubtitleMpvId > 0) {
+    if (m_pendingRequest.disableSubtitles) {
+        setSubtitleTrack(-1);
+    } else if (m_pendingRequest.initialSubtitleMpvId > 0) {
         setSubtitleTrack(m_pendingRequest.initialSubtitleMpvId);
     }
 
@@ -649,7 +651,11 @@ void MpvBackend::applyPendingLoadOptions()
         const QByteArray urlUtf8 = extSub.externalUrl.toUtf8();
         const QByteArray titleUtf8 = extSub.title.toUtf8();
         const QByteArray langUtf8 = extSub.language.toUtf8();
-        const char *flag = extSub.isDefault ? "select" : "auto";
+        const char *flag = (!m_pendingRequest.disableSubtitles
+                            && m_pendingRequest.initialSubtitleMpvId <= 0
+                            && extSub.isDefault)
+            ? "select"
+            : "auto";
         const char *cmd[] = {
             "sub-add",
             urlUtf8.constData(),

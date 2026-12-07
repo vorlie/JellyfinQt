@@ -34,6 +34,15 @@
   </recommends>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.1.0" date="2026-12-07">
+      <description>
+        <p>
+          Added automatic per-series and per-item audio and subtitle track memory,
+          including remembering when subtitles are disabled and falling back cleanly
+          to default, forced, or server-selected tracks.
+        </p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-07">
       <description>
         <p>

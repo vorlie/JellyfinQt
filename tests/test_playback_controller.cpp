@@ -1,3 +1,4 @@
+#include "core/cache/MetadataCache.hpp"
 #include "core/jellyfin/DeviceProfile.hpp"
 #include "core/jellyfin/JellyfinClient.hpp"
 #include "core/playback/IPlaybackBackend.hpp"
@@ -7,8 +8,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QtTest>
 
+using namespace jellyfinqt::core::cache;
 using namespace jellyfinqt::core::jellyfin;
 using namespace jellyfinqt::core::playback;
 using namespace jellyfinqt::tests;
@@ -38,9 +41,9 @@ public:
         emit stateChanged(m_state);
 
         m_tracks = {
-            {1, -1, QStringLiteral("audio"), QStringLiteral("English"), QStringLiteral("eng"), QStringLiteral("aac"), true, false, {}},
-            {2, -1, QStringLiteral("audio"), QStringLiteral("Japanese"), QStringLiteral("jpn"), QStringLiteral("dts"), false, false, {}},
-            {1, -1, QStringLiteral("sub"), QStringLiteral("English ASS"), QStringLiteral("eng"), QStringLiteral("ass"), false, false, {}},
+            {1, -1, QStringLiteral("audio"), QStringLiteral("English"), QStringLiteral("eng"), QStringLiteral("aac"), true, false, false, {}},
+            {2, -1, QStringLiteral("audio"), QStringLiteral("Japanese"), QStringLiteral("jpn"), QStringLiteral("dts"), false, false, false, {}},
+            {1, -1, QStringLiteral("sub"), QStringLiteral("English ASS"), QStringLiteral("eng"), QStringLiteral("ass"), false, false, false, {}},
         };
         int nextSubId = 2;
         for (const auto &ext : request.externalSubtitles) {
@@ -406,6 +409,134 @@ private slots:
         QVERIFY(!controller.isActive());
         QCOMPARE(activeSpy.count(), 2);
         QCOMPARE(activeSpy.last().first().toBool(), false);
+    }
+
+    void remembersSeriesAudioAndSubtitleAcrossEpisodes()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        MetadataCache cache(tempDir.filePath(QStringLiteral("meta.db")));
+        QVERIFY(cache.open());
+
+        MockJellyfinServer server;
+        QVERIFY(server.start());
+
+        JellyfinClient client;
+        client.setDeviceId(QStringLiteral("dev-pref-series"));
+        client.setBaseUrl(server.baseUrl());
+        client.setAccessToken(QStringLiteral("tok-initial-999"));
+        client.setUserId(QStringLiteral("user-alice-001"));
+
+        MockPlaybackBackend backend;
+        PlaybackController controller(client, backend, &cache);
+
+        controller.playItem(QStringLiteral("ep-1"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 1);
+        QCOMPARE(backend.loadedRequests.last().initialAudioMpvId, 1);
+        QCOMPARE(backend.loadedRequests.last().initialSubtitleMpvId, -1);
+
+        // Select Japanese audio (mpvId 2) and English ASS subtitle (mpvId 1)
+        controller.selectAudioTrack(2);
+        controller.selectSubtitleTrack(1);
+
+        // Next episode in same series should automatically restore both
+        controller.playItem(QStringLiteral("ep-2"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 2);
+        QCOMPARE(backend.loadedRequests.last().initialAudioMpvId, 2);
+        QCOMPARE(backend.loadedRequests.last().initialSubtitleMpvId, 1);
+        QCOMPARE(backend.loadedRequests.last().disableSubtitles, false);
+
+        // Select external Spanish subtitle (mpvId 2) and switch back to ep-1
+        controller.selectSubtitleTrack(2);
+        controller.playItem(QStringLiteral("ep-1"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 3);
+        QCOMPARE(backend.loadedRequests.last().initialAudioMpvId, 2);
+        QCOMPARE(backend.loadedRequests.last().initialSubtitleMpvId, -1);
+        QCOMPARE(backend.loadedRequests.last().externalSubtitles.size(), 1);
+        QCOMPARE(backend.loadedRequests.last().externalSubtitles.at(0).isDefault, true);
+
+        controller.stop();
+    }
+
+    void remembersSeriesSubtitleOffAcrossEpisodes()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        MetadataCache cache(tempDir.filePath(QStringLiteral("meta.db")));
+        QVERIFY(cache.open());
+
+        MockJellyfinServer server;
+        QVERIFY(server.start());
+
+        JellyfinClient client;
+        client.setDeviceId(QStringLiteral("dev-pref-off"));
+        client.setBaseUrl(server.baseUrl());
+        client.setAccessToken(QStringLiteral("tok-initial-999"));
+        client.setUserId(QStringLiteral("user-alice-001"));
+
+        MockPlaybackBackend backend;
+        PlaybackController controller(client, backend, &cache);
+
+        controller.playItem(QStringLiteral("ep-1"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 1);
+
+        controller.selectSubtitleTrack(-1);
+
+        controller.playItem(QStringLiteral("ep-2"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 2);
+        QCOMPARE(backend.loadedRequests.last().disableSubtitles, true);
+        QCOMPARE(backend.loadedRequests.last().initialSubtitleMpvId, -1);
+
+        controller.stop();
+    }
+
+    void fallsBackWhenSavedSubtitleMissingAndRemembersMovieTracks()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        MetadataCache cache(tempDir.filePath(QStringLiteral("meta.db")));
+        QVERIFY(cache.open());
+
+        // Pre-seed a non-matching subtitle preference for series ser-1
+        const QJsonObject subPref{
+            {QStringLiteral("disabled"), false},
+            {QStringLiteral("language"), QStringLiteral("fra")},
+            {QStringLiteral("title"), QStringLiteral("French")},
+        };
+        cache.put(QStringLiteral("trackpref|v1|series|ser-1"),
+                  QJsonDocument(QJsonObject{{QStringLiteral("subtitle"), subPref}})
+                      .toJson(QJsonDocument::Compact));
+
+        MockJellyfinServer server;
+        QVERIFY(server.start());
+
+        JellyfinClient client;
+        client.setDeviceId(QStringLiteral("dev-pref-fallback"));
+        client.setBaseUrl(server.baseUrl());
+        client.setAccessToken(QStringLiteral("tok-initial-999"));
+        client.setUserId(QStringLiteral("user-alice-001"));
+
+        MockPlaybackBackend backend;
+        PlaybackController controller(client, backend, &cache);
+
+        controller.playItem(QStringLiteral("ep-1"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 1);
+        QCOMPARE(backend.loadedRequests.last().disableSubtitles, false);
+        QCOMPARE(backend.loadedRequests.last().initialSubtitleMpvId, -1);
+
+        // Standalone movie item preference memory
+        controller.playItem(QStringLiteral("mov-1"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 2);
+        controller.selectAudioTrack(2);
+        controller.selectSubtitleTrack(1);
+        controller.stop();
+
+        controller.playItem(QStringLiteral("mov-1"), {});
+        QTRY_COMPARE(backend.loadedRequests.size(), 3);
+        QCOMPARE(backend.loadedRequests.last().initialAudioMpvId, 2);
+        QCOMPARE(backend.loadedRequests.last().initialSubtitleMpvId, 1);
+
+        controller.stop();
     }
 };
 

@@ -1,7 +1,7 @@
 # Maintainer: JellyfinQt Contributors
 
 pkgname=jellyfinqt
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Native Qt 6 and libmpv desktop client for Jellyfin"
 arch=('x86_64')
